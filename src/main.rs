@@ -14,6 +14,9 @@ use std::sync::{Arc, Mutex};
 use eframe::egui;
 
 fn main() -> eframe::Result<()> {
+    // 実行時の DLL 検索からカレントディレクトリを外す (DLL 差し込み対策の一部)
+    win::harden_dll_search();
+
     // 自動起動時は --tray でウィンドウを出さずにトレイだけで起動する
     let start_hidden = std::env::args().skip(1).any(|a| a == "--tray");
 

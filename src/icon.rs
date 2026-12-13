@@ -43,10 +43,10 @@ pub fn charge_rgb(c: f64, charging: bool) -> Rgb {
 
 /// 数字描画用の太字フォント (Segoe UI Bold など) を Windows のフォントフォルダから読む
 pub fn load_font() -> Option<FontVec> {
-    let dir = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into());
+    let dir = crate::win::fonts_dir();
     ["segoeuib.ttf", "arialbd.ttf", "segoeui.ttf", "arial.ttf"]
         .iter()
-        .filter_map(|n| std::fs::read(format!("{dir}\\Fonts\\{n}")).ok())
+        .filter_map(|n| std::fs::read(dir.join(n)).ok())
         .find_map(|b| FontVec::try_from_vec(b).ok())
 }
 

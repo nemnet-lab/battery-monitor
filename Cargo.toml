@@ -1,6 +1,6 @@
 [package]
 name = "battery-monitor"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 description = "Windows のバッテリー健全性・充電状態を表示するトレイ常駐 GUI"
 

@@ -51,10 +51,10 @@ impl App {
 
 /// 日本語表示のため Windows の日本語フォントを読み込む
 fn setup_fonts(ctx: &egui::Context) {
-    let dir = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into());
+    let dir = win::fonts_dir();
     let mut fonts = egui::FontDefinitions::default();
     for name in ["YuGothM.ttc", "meiryo.ttc", "msgothic.ttc"] {
-        if let Ok(bytes) = std::fs::read(format!("{dir}\\Fonts\\{name}")) {
+        if let Ok(bytes) = std::fs::read(dir.join(name)) {
             fonts
                 .font_data
                 .insert("jp".into(), Arc::new(egui::FontData::from_owned(bytes)));
@@ -119,15 +119,15 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // eframe は最初のフレームを描いた後にウィンドウを表示するので、
         // --tray 起動時は表示されたのを見届けてから Win32 で直接隠す
-        // (保険として 10 秒経っても表示されなければ諦める)
+        // (ログイン直後は起動が遅いので最大 60 秒待つ)
         if self.hide_on_start {
             if win::is_visible(self.gui_hwnd) {
                 win::hide_window(self.gui_hwnd);
                 self.hide_on_start = false;
-            } else if self.started.elapsed() > Duration::from_secs(10) {
+            } else if self.started.elapsed() > Duration::from_secs(60) {
                 self.hide_on_start = false;
             } else {
-                ctx.request_repaint_after(Duration::from_millis(16));
+                ctx.request_repaint_after(Duration::from_millis(50));
             }
         }
 

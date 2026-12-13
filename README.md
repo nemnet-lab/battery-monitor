@@ -22,6 +22,16 @@ Windows ノート PC のバッテリーの健全性と充電状態を表示す�
 - Windows 10 / 11 (x64)
 - 管理者権限は不要です
 
+## セキュリティ上の注意
+
+- **ダウンロードフォルダなど、他のファイルが混在するフォルダから実行しないでください。**
+  exe と同じフォルダに同名の DLL (`uxtheme.dll`, `dwmapi.dll`, `userenv.dll` など) があると、
+  Windows の DLL 検索順によりそちらが読み込まれます (DLL planting)。
+  専用のフォルダ (`install.ps1` の既定は `%LOCALAPPDATA%\Programs\BatteryMonitor\`) に置いて実行してください。
+  - exe の静的インポートは、現在の GNU ツールチェーンのビルドではコード側で防げません
+    (MSVC ビルドの `/DEPENDENTLOADFLAG` で対策予定)。実行時の DLL 検索からはカレントディレクトリを外しています。
+- 配布している exe にはコード署名がありません。Release に記載の SHA-256 と照合してください。
+
 ## ビルド
 
 Rust の GNU ツールチェーンと、MinGW (WinLibs) を使ってビルドしています。

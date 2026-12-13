@@ -36,6 +36,10 @@ pub const WM_APP_SHOW: u32 = WM_APP + 4;
 const TRAY_CLASS: &str = "BatteryMonitorRs.TrayWindow";
 const TRAY_UID: u32 = 1;
 const TIMER_ID: usize = 1;
+/// 間隔制限で先送りした再取得用
+const DEFER_TIMER_ID: usize = 2;
+/// 要求による再取得の最小間隔
+const MIN_REFRESH_GAP: Duration = Duration::from_secs(2);
 
 const ID_SHOW: usize = 1;
 const ID_REFRESH: usize = 2;
@@ -55,11 +59,15 @@ struct Ctx {
 struct Mutable {
     hicon: HICON,
     low_notified: bool,
+    last_refresh: Option<Instant>,
+    deferred: bool,
 }
 
 thread_local! {
     static CTX: OnceCell<Ctx> = const { OnceCell::new() };
-    static STATE: RefCell<Mutable> = RefCell::new(Mutable { hicon: null_mut(), low_notified: false });
+    static STATE: RefCell<Mutable> = const {
+        RefCell::new(Mutable { hicon: null_mut(), low_notified: false, last_refresh: None, deferred: false })
+    };
 }
 
 fn with_ctx<R>(f: impl FnOnce(&Ctx) -> R) -> R {
@@ -152,12 +160,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             return 0;
         }
         WM_APP_REFRESH => {
-            refresh(hwnd);
+            request_refresh(hwnd);
             return 0;
         }
         WM_APP_SETTINGS => {
             // 間隔やアイコン表示が変わった: 取り直してタイマーも張り直す
-            refresh(hwnd);
+            request_refresh(hwnd);
             return 0;
         }
         WM_APP_SHOW => {
@@ -168,10 +176,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             refresh(hwnd);
             return 0;
         }
+        WM_TIMER if wp == DEFER_TIMER_ID => {
+            KillTimer(hwnd, DEFER_TIMER_ID);
+            STATE.with(|s| s.borrow_mut().deferred = false);
+            refresh(hwnd);
+            return 0;
+        }
         WM_POWERBROADCAST => {
-            // AC アダプタの抜き差しなどは即座に反映する
+            // AC アダプタの抜き差しなどはすぐ反映する
             if wp == PBT_APMPOWERSTATUSCHANGE as usize {
-                refresh(hwnd);
+                request_refresh(hwnd);
             }
             return 1;
         }
@@ -186,8 +200,42 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
     DefWindowProcW(hwnd, msg, wp, lp)
 }
 
+/// 再取得の要求 (GUI・メニュー・電源イベント・他プロセスからのメッセージ)。
+///
+/// トレイウィンドウには同じセッションの任意のプロセスがメッセージを送れるため、
+/// 連打されても再取得は MIN_REFRESH_GAP に 1 回までにまとめる。
+unsafe fn request_refresh(hwnd: HWND) {
+    enum Next {
+        Now,
+        Later(Duration),
+        AlreadyQueued,
+    }
+    let next = STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        match s.last_refresh.map(|t| t.elapsed()) {
+            Some(e) if e < MIN_REFRESH_GAP => {
+                if s.deferred {
+                    Next::AlreadyQueued
+                } else {
+                    s.deferred = true;
+                    Next::Later(MIN_REFRESH_GAP - e)
+                }
+            }
+            _ => Next::Now,
+        }
+    });
+    match next {
+        Next::Now => refresh(hwnd),
+        Next::Later(d) => {
+            SetTimer(hwnd, DEFER_TIMER_ID, (d.as_millis() as u32).max(10), None);
+        }
+        Next::AlreadyQueued => {}
+    }
+}
+
 /// バッテリー情報を取り直し、アイコン・GUI を更新してタイマーをリセットする
 unsafe fn refresh(hwnd: HWND) {
+    STATE.with(|s| s.borrow_mut().last_refresh = Some(Instant::now()));
     let result = battery::take_snapshot();
     let interval = with_ctx(|c| {
         let mut sh = c.shared.lock().unwrap();
@@ -198,11 +246,11 @@ unsafe fn refresh(hwnd: HWND) {
             }
             Err(e) => sh.error = Some(e),
         }
-        let d = Duration::from_secs(sh.settings.interval_min.max(1) as u64 * 60);
-        sh.next_update = Some(Instant::now() + d);
-        d
+        let ms = settings::timer_ms(sh.settings.interval_min);
+        sh.next_update = Some(Instant::now() + Duration::from_millis(ms as u64));
+        ms
     });
-    SetTimer(hwnd, TIMER_ID, interval.as_millis() as u32, None);
+    SetTimer(hwnd, TIMER_ID, interval, None);
     update_icon(hwnd);
     check_low_battery(hwnd);
     with_ctx(|c| c.egui.request_repaint());
@@ -401,7 +449,7 @@ unsafe fn show_menu(hwnd: HWND) {
     match cmd {
         0 => {}
         ID_SHOW => show_gui(),
-        ID_REFRESH => refresh(hwnd),
+        ID_REFRESH => request_refresh(hwnd),
         ID_EXIT => exit_app(hwnd),
         ID_MODE_HEALTH | ID_MODE_CHARGE => {
             let mode = if cmd == ID_MODE_HEALTH {
@@ -412,10 +460,10 @@ unsafe fn show_menu(hwnd: HWND) {
             change_settings(|s| s.tray_mode = mode);
             update_icon(hwnd);
         }
-        c if c > ID_INTERVAL_BASE => {
+        c if c > ID_INTERVAL_BASE && INTERVALS.contains(&((c - ID_INTERVAL_BASE) as u32)) => {
             let m = (c - ID_INTERVAL_BASE) as u32;
             change_settings(|s| s.interval_min = m);
-            refresh(hwnd);
+            request_refresh(hwnd);
         }
         _ => {}
     }

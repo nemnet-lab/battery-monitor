@@ -1,17 +1,72 @@
 //! 小さな Win32 ヘルパー
 
+use std::ffi::OsString;
 use std::mem::zeroed;
-use std::ptr::null;
+use std::os::windows::ffi::OsStringExt;
+use std::path::PathBuf;
+use std::ptr::{null, null_mut};
 
-use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS, HWND};
-use windows_sys::Win32::System::SystemInformation::GetLocalTime;
+use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS, HWND, MAX_PATH};
+use windows_sys::Win32::System::LibraryLoader::SetDllDirectoryW;
+use windows_sys::Win32::System::SystemInformation::{GetLocalTime, GetSystemWindowsDirectoryW};
 use windows_sys::Win32::System::Threading::CreateMutexW;
+use windows_sys::Win32::UI::Shell::{SHGetFolderPathW, CSIDL_APPDATA};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     IsIconic, IsWindowVisible, SetForegroundWindow, ShowWindow, SW_HIDE, SW_RESTORE, SW_SHOW,
 };
 
 pub fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
+}
+
+/// DLL 差し込み (DLL planting) 対策 (実行時ロード分)。
+///
+/// - カレントディレクトリを DLL の検索先から外す
+/// - glutin が OpenGL DLL の差し替えに使う環境変数を無効にする
+///
+/// SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) は使わない。
+/// GPU ドライバーの OpenGL ICD (DriverStore 内) が自分のフォルダの依存 DLL を
+/// 読めなくなり、描画できなくなるため (AMD で確認)。
+/// exe の静的インポート (opengl32.dll など) はこの関数より前に解決されるので、
+/// ここでは防げない。MSVC ビルドで /DEPENDENTLOADFLAG を付ける必要がある。
+pub fn harden_dll_search() {
+    let empty = [0u16];
+    unsafe {
+        SetDllDirectoryW(empty.as_ptr());
+    }
+    std::env::remove_var("GLUTIN_WGL_OPENGL_DLL");
+}
+
+fn path_from_buf(buf: &[u16]) -> Option<PathBuf> {
+    let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    (end > 0).then(|| PathBuf::from(OsString::from_wide(&buf[..end])))
+}
+
+/// Windows フォルダ (環境変数 WINDIR は書き換えられるので使わない)
+pub fn windows_dir() -> PathBuf {
+    let mut buf = [0u16; MAX_PATH as usize];
+    let n = unsafe { GetSystemWindowsDirectoryW(buf.as_mut_ptr(), buf.len() as u32) };
+    if n == 0 || n as usize >= buf.len() {
+        return PathBuf::from(r"C:\Windows");
+    }
+    path_from_buf(&buf).unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
+}
+
+/// フォントフォルダ
+pub fn fonts_dir() -> PathBuf {
+    windows_dir().join("Fonts")
+}
+
+/// ユーザーの AppData\Roaming (環境変数 APPDATA は書き換えられるので使わない)
+pub fn appdata_dir() -> Option<PathBuf> {
+    let mut buf = [0u16; MAX_PATH as usize];
+    let hr = unsafe {
+        SHGetFolderPathW(null_mut(), CSIDL_APPDATA as i32, null_mut(), 0, buf.as_mut_ptr())
+    };
+    if hr < 0 {
+        return None;
+    }
+    path_from_buf(&buf)
 }
 
 /// 固定長の UTF-16 バッファへ (NUL 終端付きで) 切り詰めてコピーする
